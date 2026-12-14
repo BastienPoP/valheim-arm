@@ -29,10 +29,10 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-24.04-arm
-    # Compiling Box64 takes most of a run; the rest is a few minutes. Without a
-    # limit, a hung step holds the runner for GitHub's default of 6 hours
-    # before the job is cancelled.
-    timeout-minutes: 60
+    # Compiling Box64 and, on a pull request, starting the server twice take
+    # most of a run. Without a limit, a hung step holds the runner for
+    # GitHub's default of 6 hours before the job is cancelled.
+    timeout-minutes: 75
     permissions:
       contents: read
       packages: write
@@ -124,41 +124,64 @@ jobs:
           cache-to: type=gha,mode=max
 
       # A successful build does not prove the server runs: SteamCMD has to log
-      # in and download it, and Box64 has to carry the game until the world is
-      # loaded. This starts the image with its defaults (anonymous volumes, a
-      # throwaway password, not listed publicly) and waits for the line that
-      # says the world is ready. The outcome and the meaningful log lines are
-      # also written as an annotation, readable without opening the job log.
+      # in and download it, and Box64 has to carry the game through a world.
+      # Two starts, sharing the same volumes:
+      #   1. a new world is generated: ready at "Loading: Done" (a new world
+      #      has nothing to load, so "ZDOMan.LoadChunks done" never comes);
+      #   2. after a clean stop (the world is saved on SIGINT), the saved world
+      #      is loaded again: ready at "ZDOMan.LoadChunks done".
+      # The server log streams into the job log while it runs, the 112 expected
+      # ogg_* errors (crossplay only) left out. The outcome and the meaningful
+      # lines are also written as an annotation, readable without the job log.
       - name: Start the server
         if: github.event_name == 'pull_request'
-        timeout-minutes: 25
+        timeout-minutes: 30
         run: |
           annotate() {  # level, title, text (multi-line)
             local t="${3//'%'/'%25'}"; t="${t//$'\r'/'%0D'}"; t="${t//$'\n'/'%0A'}"
             echo "::$1 title=$2::$t"
           }
-          docker run -d --name valheim -e SERVER_PASSWORD=pr-start-test valheim-arm:pr
-          start=$(date +%s); ok=""
-          while [ $(( $(date +%s) - start )) -lt 1200 ]; do
-            # The entrypoint quotes the same words when it starts the server:
-            # only a line from the game itself counts.
-            if docker logs valheim 2>&1 | grep -v 'world is ready at' \
-                 | grep -q 'ZDOMan.LoadChunks done'; then ok=1; break; fi
-            [ "$(docker inspect -f '{{.State.Running}}' valheim)" = true ] || break
-            sleep 10
-          done
-          elapsed=$(( $(date +%s) - start ))
-          docker logs valheim > server.log 2>&1 || true
-          # Leave out the 112 expected ogg_* relocation errors (crossplay only).
-          grep -v 'ogg_' server.log | tail -n 150 || true
-          summary="$(grep -v 'ogg_' server.log | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|LoadChunks|Starting the server|Load world|World loaded' | tail -n 40 || true)"
-          if [ -n "${ok}" ]; then
-            annotate notice "Server started in ${elapsed}s" "${summary}"
-          else
-            annotate error "Server not ready after ${elapsed}s" "${summary}"$'\n--- last lines ---\n'"$(grep -v 'ogg_' server.log | tail -n 25 || true)"
-          fi
-          docker rm -f valheim > /dev/null
-          [ -n "${ok}" ]
+          key_lines() {
+            grep -v 'ogg_' "$1" \
+              | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|missing /data|Loading: Done|LoadChunks|Opened Steam server|Saved|Connections' \
+              | grep -v 'world is ready at' | tail -n 30 || true
+          }
+          # start NAME PATTERN SECONDS: run the image, stream its log, wait for
+          # PATTERN in a line from the game (not the entrypoint's own mention).
+          start() {
+            local name=$1 pattern=$2 limit=$3 t0 elapsed ok=""
+            echo "::group::$name"
+            docker run -d --name "$name" -e SERVER_PASSWORD=pr-start-test \
+              -v valheim-server:/opt/valheim -v valheim-data:/data valheim-arm:pr > /dev/null
+            docker logs -f "$name" 2>&1 | grep --line-buffered -v 'ogg_' &
+            t0=$(date +%s)
+            while [ $(( $(date +%s) - t0 )) -lt "$limit" ]; do
+              # No grep -q: under pipefail, the SIGPIPE it sends upstream when
+              # it stops early would make a match look like a failure.
+              docker logs "$name" > "$name.log" 2>&1 || true
+              if [ -n "$(grep -F "$pattern" "$name.log" | grep -v 'world is ready at' || true)" ]; then
+                ok=1; break
+              fi
+              [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || break
+              sleep 5
+            done
+            elapsed=$(( $(date +%s) - t0 ))
+            # Clean stop, as the README asks for: SIGTERM, which the entrypoint
+            # turns into the SIGINT that makes Valheim save the world.
+            docker stop -t 40 "$name" > /dev/null
+            wait  # the log stream ends with the container
+            echo "::endgroup::"
+            docker logs "$name" > "$name.log" 2>&1 || true
+            docker rm "$name" > /dev/null
+            if [ -n "$ok" ]; then
+              annotate notice "$name: ready in ${elapsed}s" "$(key_lines "$name.log")"
+            else
+              annotate error "$name: not ready after ${elapsed}s" "$(key_lines "$name.log")"$'\n--- last lines ---\n'"$(grep -v 'ogg_' "$name.log" | grep -v 'took more than 0.5 seconds' | tail -n 15 || true)"
+              return 1
+            fi
+          }
+          start new-world   'Loading: Done'           900
+          start saved-world 'ZDOMan.LoadChunks done'  600
 
       # Reports what is left, and fails the build on a fixable HIGH/CRITICAL —
       # "fixable" being the point: an unfixed CVE is not something a rebuild can
