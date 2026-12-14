@@ -35,12 +35,15 @@ docker compose up -d
 docker compose logs -f
 ```
 
-The world is ready when the log prints:
+The server is ready when the log prints:
 
 ```
-Game server connected
-ZDOMan.LoadChunks done
+Opened Steam server
 ```
+
+`Game server connected` comes earlier, while the world is still loading. With a
+saved world, `ZDOMan.LoadChunks done` comes just before the ready line; a new
+world has nothing to load, so that line does not appear on a first start.
 
 First start downloads ~2 GB of game files through SteamCMD and takes a few
 minutes. Later starts only check for updates.

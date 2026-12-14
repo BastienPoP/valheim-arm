@@ -308,14 +308,17 @@ export SteamAppId="${VALHEIM_GAME_APPID}"
 
 # Clean shutdown: Valheim saves the world on SIGINT. A shutdown requested while
 # the world is still loading does not complete: the server can only stop cleanly
-# once "ZDOMan.LoadChunks done" has been printed.
+# once "Opened Steam server" has been printed.
 shutdown() {
     log "Shutdown signal received, saving the world and stopping the server"
     [ -n "${server_pid}" ] && kill -INT "${server_pid}" 2>/dev/null
 }
 trap shutdown TERM INT
 
-log "Starting the server -- the world is ready at \"ZDOMan.LoadChunks done\""
+# "Opened Steam server" is printed once the world is up, whether it was loaded
+# or, on a first start, generated. "ZDOMan.LoadChunks done" only comes with a
+# saved world: a new one has nothing to load.
+log "Starting the server -- it is ready at \"Opened Steam server\""
 box64 ./valheim_server.x86_64 "${args[@]}" > >(tee -a "${LOG_FILE}") 2>&1 &
 server_pid=$!
 
