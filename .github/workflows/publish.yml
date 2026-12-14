@@ -29,9 +29,9 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-24.04-arm
-    # Compiling Box64 takes most of a run; the rest is a few minutes. Without a
-    # limit, a hung step holds the runner for GitHub's default of 6 hours
-    # before the job is cancelled.
+    # Compiling Box64 and, on a pull request, starting the server take most
+    # of a run. Without a limit, a hung step holds the runner for
+    # GitHub's default of 6 hours before the job is cancelled.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -101,8 +101,11 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      # A pull request builds without pushing: the image is checked, nothing is
-      # published. linux/arm64 only -- on x86_64 you would run the server natively.
+      # A pull request builds without pushing: nothing is published, the image
+      # is loaded into the runner's Docker instead, for the start-up test below.
+      # linux/arm64 only -- on x86_64 you would run the server natively.
+      # The provenance attestation is left out on a pull request: it turns the
+      # result into a manifest list, which "load" cannot import.
       - name: Build and push
         id: build
         uses: docker/build-push-action@v6
@@ -110,13 +113,58 @@ jobs:
           context: .
           platforms: linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          load: ${{ github.event_name == 'pull_request' }}
+          provenance: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ github.event_name == 'pull_request' && 'valheim-arm:pr' || steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The weekly rebuild exists to pick up new Debian packages, so it must
           # not be served the previous week's apt layer from the cache.
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # A successful build does not prove the server runs: SteamCMD has to log
+      # in and download it, and Box64 has to carry the game until the world is
+      # up. This starts the image once, with its defaults (a new world, a
+      # throwaway password, not listed publicly), and waits for "Opened Steam
+      # server", printed once the world is generated or loaded and the server
+      # accepts players.
+      # The server log streams into the job log, the 112 expected ogg_* errors
+      # (crossplay only) left out. The outcome and the meaningful lines are
+      # also written as an annotation, readable without the job log.
+      - name: Start the server
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 20
+        run: |
+          annotate() {  # level, title, text (multi-line)
+            local t="${3//'%'/'%25'}"; t="${t//$'\r'/'%0D'}"; t="${t//$'\n'/'%0A'}"
+            echo "::$1 title=$2::$t"
+          }
+          docker run -d --name valheim -e SERVER_PASSWORD=pr-start-test valheim-arm:pr > /dev/null
+          docker logs -f valheim 2>&1 | grep --line-buffered -v 'ogg_' &
+          t0=$(date +%s); ok=""
+          while [ $(( $(date +%s) - t0 )) -lt 900 ]; do
+            # No grep -q: under pipefail, the SIGPIPE it sends upstream when it
+            # stops early would make a match look like a failure.
+            docker logs valheim > server.log 2>&1 || true
+            if [ -n "$(grep -F 'Opened Steam server' server.log || true)" ]; then ok=1; break; fi
+            [ "$(docker inspect -f '{{.State.Running}}' valheim)" = true ] || break
+            sleep 5
+          done
+          elapsed=$(( $(date +%s) - t0 ))
+          docker stop -t 40 valheim > /dev/null
+          wait  # the log stream ends with the container
+          docker logs valheim > server.log 2>&1 || true
+          docker rm valheim > /dev/null
+          summary="$(grep -v 'ogg_' server.log \
+            | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|LoadWorld|Loading: Done\. Total seconds|Opened Steam server|Server stopped' \
+            | grep -v 'world is ready at' | tail -n 30 || true)"
+          if [ -n "$ok" ]; then
+            annotate notice "Server up in ${elapsed}s" "$summary"
+          else
+            annotate error "Server not up after ${elapsed}s" "$summary"$'\n--- last lines ---\n'"$(grep -v 'ogg_' server.log | grep -v 'took more than 0.5 seconds' | tail -n 15 || true)"
+            exit 1
+          fi
 
       # Reports what is left, and fails the build on a fixable HIGH/CRITICAL —
       # "fixable" being the point: an unfixed CVE is not something a rebuild can
