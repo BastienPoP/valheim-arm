@@ -2,7 +2,7 @@
 #
 #   cp .env.example .env     # then set SERVER_PASSWORD
 #   docker compose up -d
-#   docker compose logs -f   # the world is ready at "ZDOMan.LoadChunks done"
+#   docker compose logs -f   # ready at "Opened Steam server"
 #
 # First start downloads ~2 GB of game files and takes a few minutes.
 

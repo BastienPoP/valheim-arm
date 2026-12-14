@@ -144,10 +144,15 @@ jobs:
           docker logs -f valheim 2>&1 | grep --line-buffered -v 'ogg_' &
           t0=$(date +%s); ok=""
           while [ $(( $(date +%s) - t0 )) -lt 900 ]; do
-            # No grep -q: under pipefail, the SIGPIPE it sends upstream when it
-            # stops early would make a match look like a failure.
+            # Only a line from the game counts ("12/14/2026 22:54:07: Opened
+            # Steam server"): the entrypoint quotes the same words when it
+            # starts the server. No grep -q: under pipefail, the SIGPIPE it
+            # sends upstream when it stops early would make a match look like
+            # a failure.
             docker logs valheim > server.log 2>&1 || true
-            if [ -n "$(grep -F 'Opened Steam server' server.log || true)" ]; then ok=1; break; fi
+            if [ -n "$(grep -E '^[0-9/]{10} [0-9:]{8}: Opened Steam server' server.log || true)" ]; then
+              ok=1; break
+            fi
             [ "$(docker inspect -f '{{.State.Running}}' valheim)" = true ] || break
             sleep 5
           done
@@ -158,7 +163,7 @@ jobs:
           docker rm valheim > /dev/null
           summary="$(grep -v 'ogg_' server.log \
             | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|LoadWorld|Loading: Done\. Total seconds|Opened Steam server|Server stopped' \
-            | grep -v 'world is ready at' | tail -n 30 || true)"
+            | grep -v 'ready at' | tail -n 30 || true)"
           if [ -n "$ok" ]; then
             annotate notice "Server up in ${elapsed}s" "$summary"
           else

@@ -3,6 +3,15 @@
 `latest` tracks `main` and is rebuilt weekly for security updates; a `X.Y.Z` tag
 is one fixed build and is never rebuilt. See the README for what each tag means.
 
+## [Unreleased]
+
+### Fixed
+
+- The entrypoint, the README and the compose file named `ZDOMan.LoadChunks
+  done` as the ready line, but it only appears with a saved world: a first
+  start, which generates the world, never prints it. The ready line is now
+  `Opened Steam server`, printed in both cases.
+
 ## [2.2.0] - 2026-12-15
 
 Every earlier version (2.1.0 and below) ships Box64 0.3.4 and can no longer
