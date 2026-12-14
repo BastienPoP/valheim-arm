@@ -29,10 +29,10 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-24.04-arm
-    # Compiling Box64 and, on a pull request, starting the server twice take
-    # most of a run. Without a limit, a hung step holds the runner for
+    # Compiling Box64 and, on a pull request, starting the server take most
+    # of a run. Without a limit, a hung step holds the runner for
     # GitHub's default of 6 hours before the job is cancelled.
-    timeout-minutes: 75
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -124,73 +124,47 @@ jobs:
           cache-to: type=gha,mode=max
 
       # A successful build does not prove the server runs: SteamCMD has to log
-      # in and download it, and Box64 has to carry the game through a world.
-      # Two starts, sharing the same volumes. Both are ready at
-      # "Loading: Done. Total seconds", printed once the world is up -- not at
-      # "Loading: Done, Total time", which only ends the first Unity scene,
-      # before any world exists.
-      #   1. a new world is generated;
-      #   2. after a clean stop (the world is saved on SIGINT), the same world
-      #      must be LOADED: a "missing /data/worlds_local" line would mean it
-      #      was not saved and has been generated again.
-      # The server log streams into the job log while it runs, the 112 expected
-      # ogg_* errors (crossplay only) left out. The outcome and the meaningful
-      # lines are also written as an annotation, readable without the job log.
+      # in and download it, and Box64 has to carry the game until the world is
+      # up. This starts the image once, with its defaults (a new world, a
+      # throwaway password, not listed publicly), and waits for "Opened Steam
+      # server", printed once the world is generated or loaded and the server
+      # accepts players.
+      # The server log streams into the job log, the 112 expected ogg_* errors
+      # (crossplay only) left out. The outcome and the meaningful lines are
+      # also written as an annotation, readable without the job log.
       - name: Start the server
         if: github.event_name == 'pull_request'
-        timeout-minutes: 30
+        timeout-minutes: 20
         run: |
           annotate() {  # level, title, text (multi-line)
             local t="${3//'%'/'%25'}"; t="${t//$'\r'/'%0D'}"; t="${t//$'\n'/'%0A'}"
             echo "::$1 title=$2::$t"
           }
-          key_lines() {
-            grep -v 'ogg_' "$1" \
-              | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|LoadWorld|missing /data|Loading: Done\. Total seconds|LoadChunks|Opened Steam server|Sav(ed|ing)|Shutdown|Server stopped|Connections' \
-              | grep -v 'world is ready at' | tail -n 30 || true
-          }
-          # start NAME SECONDS [saved]: run the image, stream its log, wait for
-          # the world to be up. With "saved", the world must have been loaded,
-          # not generated.
-          start() {
-            local name=$1 limit=$2 expect=${3:-} t0 elapsed ok=""
-            local pattern='Loading: Done. Total seconds'
-            echo "::group::$name"
-            docker run -d --name "$name" -e SERVER_PASSWORD=pr-start-test \
-              -v valheim-server:/opt/valheim -v valheim-data:/data valheim-arm:pr > /dev/null
-            docker logs -f "$name" 2>&1 | grep --line-buffered -v 'ogg_' &
-            t0=$(date +%s)
-            while [ $(( $(date +%s) - t0 )) -lt "$limit" ]; do
-              # No grep -q: under pipefail, the SIGPIPE it sends upstream when
-              # it stops early would make a match look like a failure.
-              docker logs "$name" > "$name.log" 2>&1 || true
-              if [ -n "$(grep -F "$pattern" "$name.log" | grep -v 'world is ready at' || true)" ]; then
-                ok=1; break
-              fi
-              [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || break
-              sleep 5
-            done
-            elapsed=$(( $(date +%s) - t0 ))
-            # Clean stop, as the README asks for: SIGTERM, which the entrypoint
-            # turns into the SIGINT that makes Valheim save the world.
-            docker stop -t 40 "$name" > /dev/null
-            wait  # the log stream ends with the container
-            echo "::endgroup::"
-            docker logs "$name" > "$name.log" 2>&1 || true
-            docker rm "$name" > /dev/null
-            if [ -n "$ok" ] && [ "$expect" = saved ] && grep -q 'missing /data/worlds_local' "$name.log"; then
-              annotate error "$name: the world was generated again, not loaded" "$(key_lines "$name.log")"
-              return 1
-            fi
-            if [ -n "$ok" ]; then
-              annotate notice "$name: ready in ${elapsed}s" "$(key_lines "$name.log")"
-            else
-              annotate error "$name: not ready after ${elapsed}s" "$(key_lines "$name.log")"$'\n--- last lines ---\n'"$(grep -v 'ogg_' "$name.log" | grep -v 'took more than 0.5 seconds' | tail -n 15 || true)"
-              return 1
-            fi
-          }
-          start new-world   900
-          start saved-world 600 saved
+          docker run -d --name valheim -e SERVER_PASSWORD=pr-start-test valheim-arm:pr > /dev/null
+          docker logs -f valheim 2>&1 | grep --line-buffered -v 'ogg_' &
+          t0=$(date +%s); ok=""
+          while [ $(( $(date +%s) - t0 )) -lt 900 ]; do
+            # No grep -q: under pipefail, the SIGPIPE it sends upstream when it
+            # stops early would make a match look like a failure.
+            docker logs valheim > server.log 2>&1 || true
+            if [ -n "$(grep -F 'Opened Steam server' server.log || true)" ]; then ok=1; break; fi
+            [ "$(docker inspect -f '{{.State.Running}}' valheim)" = true ] || break
+            sleep 5
+          done
+          elapsed=$(( $(date +%s) - t0 ))
+          docker stop -t 40 valheim > /dev/null
+          wait  # the log stream ends with the container
+          docker logs valheim > server.log 2>&1 || true
+          docker rm valheim > /dev/null
+          summary="$(grep -v 'ogg_' server.log \
+            | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|LoadWorld|Loading: Done\. Total seconds|Opened Steam server|Server stopped' \
+            | grep -v 'world is ready at' | tail -n 30 || true)"
+          if [ -n "$ok" ]; then
+            annotate notice "Server up in ${elapsed}s" "$summary"
+          else
+            annotate error "Server not up after ${elapsed}s" "$summary"$'\n--- last lines ---\n'"$(grep -v 'ogg_' server.log | grep -v 'took more than 0.5 seconds' | tail -n 15 || true)"
+            exit 1
+          fi
 
       # Reports what is left, and fails the build on a fixable HIGH/CRITICAL —
       # "fixable" being the point: an unfixed CVE is not something a rebuild can

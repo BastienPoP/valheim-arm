@@ -25,6 +25,12 @@ is one fixed build and is never rebuilt. See the README for what each tag means.
 - Every SteamCMD run in the build has a timeout, and the CI job is limited to
   60 minutes, so a hang now fails the build instead of holding it for 6 hours.
 
+### Added
+
+- A pull request now starts the built image on the CI runner: SteamCMD
+  downloads the server, a new world is generated, and the job fails unless
+  the server reports `Opened Steam server` within 15 minutes.
+
 ## [2.1.0] - 2026-10-04
 
 ### Added
