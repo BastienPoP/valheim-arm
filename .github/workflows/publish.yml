@@ -125,11 +125,14 @@ jobs:
 
       # A successful build does not prove the server runs: SteamCMD has to log
       # in and download it, and Box64 has to carry the game through a world.
-      # Two starts, sharing the same volumes:
-      #   1. a new world is generated: ready at "Loading: Done" (a new world
-      #      has nothing to load, so "ZDOMan.LoadChunks done" never comes);
-      #   2. after a clean stop (the world is saved on SIGINT), the saved world
-      #      is loaded again: ready at "ZDOMan.LoadChunks done".
+      # Two starts, sharing the same volumes. Both are ready at
+      # "Loading: Done. Total seconds", printed once the world is up -- not at
+      # "Loading: Done, Total time", which only ends the first Unity scene,
+      # before any world exists.
+      #   1. a new world is generated;
+      #   2. after a clean stop (the world is saved on SIGINT), the same world
+      #      must be LOADED: a "missing /data/worlds_local" line would mean it
+      #      was not saved and has been generated again.
       # The server log streams into the job log while it runs, the 112 expected
       # ogg_* errors (crossplay only) left out. The outcome and the meaningful
       # lines are also written as an annotation, readable without the job log.
@@ -143,13 +146,15 @@ jobs:
           }
           key_lines() {
             grep -v 'ogg_' "$1" \
-              | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|missing /data|Loading: Done|LoadChunks|Opened Steam server|Saved|Connections' \
+              | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|Load world|LoadWorld|missing /data|Loading: Done\. Total seconds|LoadChunks|Opened Steam server|Sav(ed|ing)|Shutdown|Server stopped|Connections' \
               | grep -v 'world is ready at' | tail -n 30 || true
           }
-          # start NAME PATTERN SECONDS: run the image, stream its log, wait for
-          # PATTERN in a line from the game (not the entrypoint's own mention).
+          # start NAME SECONDS [saved]: run the image, stream its log, wait for
+          # the world to be up. With "saved", the world must have been loaded,
+          # not generated.
           start() {
-            local name=$1 pattern=$2 limit=$3 t0 elapsed ok=""
+            local name=$1 limit=$2 expect=${3:-} t0 elapsed ok=""
+            local pattern='Loading: Done. Total seconds'
             echo "::group::$name"
             docker run -d --name "$name" -e SERVER_PASSWORD=pr-start-test \
               -v valheim-server:/opt/valheim -v valheim-data:/data valheim-arm:pr > /dev/null
@@ -173,6 +178,10 @@ jobs:
             echo "::endgroup::"
             docker logs "$name" > "$name.log" 2>&1 || true
             docker rm "$name" > /dev/null
+            if [ -n "$ok" ] && [ "$expect" = saved ] && grep -q 'missing /data/worlds_local' "$name.log"; then
+              annotate error "$name: the world was generated again, not loaded" "$(key_lines "$name.log")"
+              return 1
+            fi
             if [ -n "$ok" ]; then
               annotate notice "$name: ready in ${elapsed}s" "$(key_lines "$name.log")"
             else
@@ -180,8 +189,8 @@ jobs:
               return 1
             fi
           }
-          start new-world   'Loading: Done'           900
-          start saved-world 'ZDOMan.LoadChunks done'  600
+          start new-world   900
+          start saved-world 600 saved
 
       # Reports what is left, and fails the build on a fixable HIGH/CRITICAL —
       # "fixable" being the point: an unfixed CVE is not something a rebuild can
