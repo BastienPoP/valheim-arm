@@ -101,8 +101,11 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      # A pull request builds without pushing: the image is checked, nothing is
-      # published. linux/arm64 only -- on x86_64 you would run the server natively.
+      # A pull request builds without pushing: nothing is published, the image
+      # is loaded into the runner's Docker instead, for the start-up test below.
+      # linux/arm64 only -- on x86_64 you would run the server natively.
+      # The provenance attestation is left out on a pull request: it turns the
+      # result into a manifest list, which "load" cannot import.
       - name: Build and push
         id: build
         uses: docker/build-push-action@v6
@@ -110,13 +113,49 @@ jobs:
           context: .
           platforms: linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          load: ${{ github.event_name == 'pull_request' }}
+          provenance: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ github.event_name == 'pull_request' && 'valheim-arm:pr' || steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # The weekly rebuild exists to pick up new Debian packages, so it must
           # not be served the previous week's apt layer from the cache.
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # A successful build does not prove the server runs: SteamCMD has to log
+      # in and download it, and Box64 has to carry the game until the world is
+      # loaded. This starts the image with its defaults (anonymous volumes, a
+      # throwaway password, not listed publicly) and waits for the line that
+      # says the world is ready. The outcome and the meaningful log lines are
+      # also written as an annotation, readable without opening the job log.
+      - name: Start the server
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 25
+        run: |
+          annotate() {  # level, title, text (multi-line)
+            local t="${3//'%'/'%25'}"; t="${t//$'\r'/'%0D'}"; t="${t//$'\n'/'%0A'}"
+            echo "::$1 title=$2::$t"
+          }
+          docker run -d --name valheim -e SERVER_PASSWORD=pr-start-test valheim-arm:pr
+          start=$(date +%s); ok=""
+          while [ $(( $(date +%s) - start )) -lt 1200 ]; do
+            if docker logs valheim 2>&1 | grep -q 'ZDOMan.LoadChunks done'; then ok=1; break; fi
+            [ "$(docker inspect -f '{{.State.Running}}' valheim)" = true ] || break
+            sleep 10
+          done
+          elapsed=$(( $(date +%s) - start ))
+          docker logs valheim > server.log 2>&1 || true
+          # Leave out the 112 expected ogg_* relocation errors (crossplay only).
+          grep -v 'ogg_' server.log | tail -n 150 || true
+          summary="$(grep -v 'ogg_' server.log | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|LoadChunks|Starting the server' | tail -n 40 || true)"
+          if [ -n "${ok}" ]; then
+            annotate notice "Server started in ${elapsed}s" "${summary}"
+          else
+            annotate error "Server not ready after ${elapsed}s" "${summary}"$'\n--- last lines ---\n'"$(grep -v 'ogg_' server.log | tail -n 25 || true)"
+          fi
+          docker rm -f valheim > /dev/null
+          [ -n "${ok}" ]
 
       # Reports what is left, and fails the build on a fixable HIGH/CRITICAL —
       # "fixable" being the point: an unfixed CVE is not something a rebuild can
