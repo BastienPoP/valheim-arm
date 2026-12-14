@@ -3,6 +3,22 @@
 `latest` tracks `main` and is rebuilt weekly for security updates; a `X.Y.Z` tag
 is one fixed build and is never rebuilt. See the README for what each tag means.
 
+## [Unreleased]
+
+### Fixed
+
+- The image builds again. Every weekly rebuild since 2026-10-26 hung for six
+  hours and was cancelled, so `latest` stayed on the 2026-10-19 build. The
+  current 32-bit SteamCMD imports `__sched_cpualloc`, which BOX32 in Debian 13's
+  Box64 (0.3.4) does not provide; the build now uses the 32-bit binary only to
+  fetch SteamCMD and finishes the bootstrap with the 64-bit one. The server
+  itself was never affected: it already ran the 64-bit SteamCMD.
+
+### Changed
+
+- Every SteamCMD run in the build has a timeout, and the CI job is limited to
+  30 minutes, so a hang now fails the build instead of holding it for 6 hours.
+
 ## [2.1.0] - 2026-10-04
 
 ### Added

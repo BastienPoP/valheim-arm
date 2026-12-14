@@ -88,8 +88,18 @@ RUN set -e; \
 #
 # Box64 is invoked on the BINARY, never on steamcmd.sh: given a script it re-execs
 # natively, and the x86 binary then is not emulated at all.
-# Exit code 42 means "I updated myself, run me again", so the bootstrap needs
-# several passes before it is complete.
+#
+# The 32-bit bootstrapper is used for ONE thing only: fetching and unpacking the
+# real SteamCMD. Everything after that goes through the 64-bit binary, so the
+# 32-bit SteamCMD never has to run to completion under BOX32. Since late October
+# 2026 it cannot: once updated, it imports __sched_cpualloc, which the BOX32 of
+# Debian 13's Box64 (0.3.4) does not provide, and it hangs right after
+# "Update complete, launching..." instead of exiting. The files are already in
+# place by then, so the first pass is bounded by a timeout and its exit code is
+# only logged; what matters is that linux64/steamcmd exists afterwards.
+# Exit code 42 means "I updated myself, run me again", so the 64-bit pass may
+# need several runs before it is complete. Every run has a timeout: a hang must
+# fail the build in minutes, not hold it until the CI gives up.
 #
 # Everything below happens in ONE layer, so what is removed at the end is really
 # gone from the image rather than merely hidden by a later layer:
@@ -106,12 +116,18 @@ RUN set -e; \
     apt-get install -y --no-install-recommends curl; \
     mkdir -p /opt/steamcmd; \
     curl -sSfL "${STEAMCMD_URL}" | tar -xz -C /opt/steamcmd; \
-    for i in 1 2 3 4; do \
-        box64 /opt/steamcmd/linux32/steamcmd +quit && break; \
-        rc=$?; \
-        [ "$rc" = 42 ] || exit "$rc"; \
-    done; \
+    rc=0; \
+    timeout -k 10 300 box64 /opt/steamcmd/linux32/steamcmd +quit || rc=$?; \
+    echo "32-bit bootstrap exited with code ${rc} (124: stopped by the timeout)"; \
     test -x /opt/steamcmd/linux64/steamcmd; \
+    for i in 1 2 3 4; do \
+        rc=0; \
+        LD_LIBRARY_PATH=/opt/steamcmd/linux64 \
+            timeout -k 10 600 box64 /opt/steamcmd/linux64/steamcmd +quit || rc=$?; \
+        [ "$rc" = 0 ] && break; \
+        [ "$rc" = 42 ] || exit "$rc"; \
+        [ "$i" -lt 4 ] || exit "$rc"; \
+    done; \
     rm -rf /root/Steam /opt/steamcmd/siteserverui /opt/steamcmd/package; \
     chown -R valheim:valheim /opt/steamcmd; \
     apt-get purge -y curl; \

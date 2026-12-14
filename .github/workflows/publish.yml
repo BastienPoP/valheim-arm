@@ -29,6 +29,9 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-24.04-arm
+    # A normal run takes a few minutes. Without a limit, a hung step holds the
+    # runner for GitHub's default of 6 hours before the job is cancelled.
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
