@@ -11,13 +11,48 @@
 #
 # On a Raspberry Pi 4 or any other Cortex-A72 host, the CPU-tuned Box64 build is
 # a slightly better fit:
-#   docker build --build-arg BOX64_PACKAGE=box64-rpi4 -t valheim-arm .
+#   docker build --build-arg BOX64_PLATFORM=RPI4ARM64 -t valheim-arm .
 
+# ---------------------------------------------------------------------------
+# Box64, built from source.
+#
+# Debian 13 ships Box64 0.3.4, and the current SteamCMD no longer runs under it:
+#   - the 64-bit steamclient.so imports pthread_mutex_clocklock, wrapped from
+#     Box64 0.4.2 onwards. Without it SteamCMD cannot load its Steam API, so it
+#     can neither log in nor download the server;
+#   - the 32-bit bootstrapper imports __sched_cpualloc, wrapped for BOX32 only
+#     from 0.4.5-2, and hangs without it.
+# No distribution ships a recent enough Box64 for Debian 13, and the project
+# publishes no ARM64 binaries, so it is compiled here. The tag is pinned to its
+# commit: a moved tag fails the build instead of silently changing the emulator.
+# The options are those of Debian's own package (debian/rules).
+# BOX64_PLATFORM: ARM64 is the generic ARMv8-A build, RPI4ARM64 the same source
+# tuned for the Cortex-A72 (Raspberry Pi 4 and many ARM virtualisers).
+# Only the box64 binary leaves this stage.
+FROM debian:13-slim AS box64
+
+ARG BOX64_VERSION=v0.4.5-2
+ARG BOX64_COMMIT=76a690cf67ccdfd45900751873d972954001b12c
+ARG BOX64_PLATFORM=ARM64
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates git cmake make gcc g++ python3 \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN set -e; \
+    git clone --quiet --depth 1 --branch "${BOX64_VERSION}" \
+        https://github.com/ptitSeb/box64.git /src; \
+    test "$(git -C /src rev-parse HEAD)" = "${BOX64_COMMIT}"; \
+    cmake -S /src -B /build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -D"${BOX64_PLATFORM}"=1 -DBOX32=1 -DNO_LIB_INSTALL=1; \
+    cmake --build /build -j"$(nproc)"; \
+    strip /build/box64; \
+    /build/box64 -v
+
+# ---------------------------------------------------------------------------
 FROM debian:13-slim
 
-# "box64" is the generic ARMv8-A build. "box64-rpi4" is the same source tuned for
-# the Cortex-A72 (Raspberry Pi 4 and many ARM virtualisers).
-ARG BOX64_PACKAGE=box64
 ARG STEAMCMD_URL=https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
 
 # The server does not run as root. 1000 is the first UID a Linux distribution
@@ -33,9 +68,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 # names are still handled correctly.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-# libgcc-s1-amd64-cross and libstdc++6-amd64-cross satisfy Box64's amd64
-# dependency without enabling the amd64 multiarch (which would pull in a whole
-# extra apt index). libatomic1 and libpulse0 are the libraries the server manual
+# libgcc-s1-amd64-cross and libstdc++6-amd64-cross are the x86_64 runtime
+# libraries the game links against; Box64 finds them in /usr/x86_64-linux-gnu/lib,
+# without enabling the amd64 multiarch (which would pull in a whole extra apt
+# index). libatomic1 and libpulse0 are the libraries the server manual
 # asks for.
 # "upgrade" matters: the base image is rebuilt on its own schedule, so by the
 # time this builds it is usually a few weeks behind on security updates. Without
@@ -48,7 +84,6 @@ ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-      "${BOX64_PACKAGE}" \
       libgcc-s1-amd64-cross \
       libstdc++6-amd64-cross \
       libatomic1 \
@@ -58,6 +93,8 @@ RUN apt-get update \
       procps \
       tzdata \
  && rm -rf /var/lib/apt/lists/*
+
+COPY --from=box64 /build/box64 /usr/local/bin/box64
 
 # nologin, no password: this account exists to own files and run one process,
 # never to be logged into.
@@ -88,8 +125,17 @@ RUN set -e; \
 #
 # Box64 is invoked on the BINARY, never on steamcmd.sh: given a script it re-execs
 # natively, and the x86 binary then is not emulated at all.
-# Exit code 42 means "I updated myself, run me again", so the bootstrap needs
-# several passes before it is complete.
+#
+# The 32-bit bootstrapper is used for ONE thing only: fetching and unpacking the
+# real SteamCMD. Everything after that goes through the 64-bit binary, so the
+# 32-bit SteamCMD never has to run to completion under BOX32, the less mature
+# half of Box64: in late October 2026 a SteamCMD update made it hang under
+# Box64 0.3.4 right after "Update complete, launching...". The files are already
+# in place by then, so the first pass is bounded by a timeout and its exit code
+# is only logged; what matters is that linux64/steamcmd exists afterwards.
+# Exit code 42 means "I updated myself, run me again", so the 64-bit pass may
+# need several runs before it is complete. Every run has a timeout: a hang must
+# fail the build in minutes, not hold it until the CI gives up.
 #
 # Everything below happens in ONE layer, so what is removed at the end is really
 # gone from the image rather than merely hidden by a later layer:
@@ -106,12 +152,18 @@ RUN set -e; \
     apt-get install -y --no-install-recommends curl; \
     mkdir -p /opt/steamcmd; \
     curl -sSfL "${STEAMCMD_URL}" | tar -xz -C /opt/steamcmd; \
-    for i in 1 2 3 4; do \
-        box64 /opt/steamcmd/linux32/steamcmd +quit && break; \
-        rc=$?; \
-        [ "$rc" = 42 ] || exit "$rc"; \
-    done; \
+    rc=0; \
+    timeout -k 10 300 box64 /opt/steamcmd/linux32/steamcmd +quit || rc=$?; \
+    echo "32-bit bootstrap exited with code ${rc} (124: stopped by the timeout)"; \
     test -x /opt/steamcmd/linux64/steamcmd; \
+    for i in 1 2 3 4; do \
+        rc=0; \
+        LD_LIBRARY_PATH=/opt/steamcmd/linux64 \
+            timeout -k 10 600 box64 /opt/steamcmd/linux64/steamcmd +quit || rc=$?; \
+        [ "$rc" = 0 ] && break; \
+        [ "$rc" = 42 ] || exit "$rc"; \
+        [ "$i" -lt 4 ] || exit "$rc"; \
+    done; \
     rm -rf /root/Steam /opt/steamcmd/siteserverui /opt/steamcmd/package; \
     chown -R valheim:valheim /opt/steamcmd; \
     apt-get purge -y curl; \

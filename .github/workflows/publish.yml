@@ -29,6 +29,10 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-24.04-arm
+    # Compiling Box64 takes most of a run; the rest is a few minutes. Without a
+    # limit, a hung step holds the runner for GitHub's default of 6 hours
+    # before the job is cancelled.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write

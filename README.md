@@ -93,14 +93,16 @@ stops changing, and so does its set of known vulnerabilities (see
 docker build -t valheim-arm .
 ```
 
-The published image uses the generic `box64` build. On a **Raspberry Pi 4** or
-any other Cortex-A72 host, the CPU-tuned build is a slightly better fit:
+The published image uses the generic ARM64 build of Box64. On a **Raspberry Pi
+4** or any other Cortex-A72 host, the CPU-tuned build is a slightly better fit:
 
 ```bash
-docker build --build-arg BOX64_PACKAGE=box64-rpi4 -t valheim-arm .
+docker build --build-arg BOX64_PLATFORM=RPI4ARM64 -t valheim-arm .
 ```
 
-Nothing is compiled: Box64 comes from the Debian package (0.3.4 in Debian 13).
+Box64 is compiled from source, at a pinned release (`BOX64_VERSION` and
+`BOX64_COMMIT` in the Dockerfile), which makes up most of the build time. The
+version in Debian 13 (0.3.4) can no longer run the current SteamCMD.
 
 ## Volumes
 
@@ -310,7 +312,7 @@ instead of an IP address, so it changes how everyone connects.
 Under Box64 it does not come up. Two things stand in the way:
 
 1. **`libparty.so` never loads.** PlayFab Party is an x86_64 plugin that links
-   against libogg, and Box64 0.3.4 has no native wrapper for it. Shipping the
+   against libogg, and Box64 0.3.4 had no native wrapper for it. Shipping the
    ARM64 `libogg0`, and an x86_64 `libogg.so.0` on `BOX64_LD_LIBRARY_PATH`, have
    both been tried — the `ogg_*` symbols still fail to relocate either way.
 2. **PlayFab registration is reported broken.** From **box64 0.4.0** onwards the
