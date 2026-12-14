@@ -3,7 +3,11 @@
 `latest` tracks `main` and is rebuilt weekly for security updates; a `X.Y.Z` tag
 is one fixed build and is never rebuilt. See the README for what each tag means.
 
-## [Unreleased]
+## [2.2.0] - 2026-12-15
+
+Every earlier version (2.1.0 and below) ships Box64 0.3.4 and can no longer
+run the current SteamCMD: it cannot download or update the server. Those tags
+are never rebuilt, so move a pinned `2.1`, `2.0` or `1.1` to `2.2`.
 
 ### Fixed
 
