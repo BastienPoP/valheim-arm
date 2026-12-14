@@ -140,7 +140,10 @@ jobs:
           docker run -d --name valheim -e SERVER_PASSWORD=pr-start-test valheim-arm:pr
           start=$(date +%s); ok=""
           while [ $(( $(date +%s) - start )) -lt 1200 ]; do
-            if docker logs valheim 2>&1 | grep -q 'ZDOMan.LoadChunks done'; then ok=1; break; fi
+            # The entrypoint quotes the same words when it starts the server:
+            # only a line from the game itself counts.
+            if docker logs valheim 2>&1 | grep -v 'world is ready at' \
+                 | grep -q 'ZDOMan.LoadChunks done'; then ok=1; break; fi
             [ "$(docker inspect -f '{{.State.Running}}' valheim)" = true ] || break
             sleep 10
           done
@@ -148,7 +151,7 @@ jobs:
           docker logs valheim > server.log 2>&1 || true
           # Leave out the 112 expected ogg_* relocation errors (crossplay only).
           grep -v 'ogg_' server.log | tail -n 150 || true
-          summary="$(grep -v 'ogg_' server.log | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|LoadChunks|Starting the server' | tail -n 40 || true)"
+          summary="$(grep -v 'ogg_' server.log | grep -E 'Box64|SteamCMD|Success|ERROR|Error|state is|Game server connected|LoadChunks|Starting the server|Load world|World loaded' | tail -n 40 || true)"
           if [ -n "${ok}" ]; then
             annotate notice "Server started in ${elapsed}s" "${summary}"
           else
